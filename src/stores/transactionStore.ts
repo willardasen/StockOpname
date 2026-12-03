@@ -84,7 +84,7 @@ export const useTransactionStore = create<TransactionState>((set) => ({
             return success;
         } catch (error) {
             set({
-                error: error instanceof Error ? error.message : 'Gagal mengupdate transaksi',
+                error: error instanceof Error ? error.message : String(error),
                 isLoading: false
             });
             return false;

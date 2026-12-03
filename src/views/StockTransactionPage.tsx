@@ -2,6 +2,7 @@ import { totalQuantity } from '@/lib/quantity';
 import { usePagedQuery } from '@/hooks/usePagedQuery';
 import { useState, useCallback, useRef } from 'react';
 import { PackagePlus, PackageMinus } from 'lucide-react';
+import { ask } from '@tauri-apps/plugin-dialog';
 import { format } from 'date-fns';
 import { useTransactionStore, useAuthStore } from '@/stores';
 import { ProductRepo, TransactionRepo } from '@/repositories';
@@ -30,7 +31,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
     const [note, setNote] = useState('');
     const [showResults, setShowResults] = useState(false);
     const [isSearching, setIsSearching] = useState(false);
-    const [editingTransactionId, setEditingTransactionId] = useState<number | null>(null);
+    const [editingTransaction, setEditingTransaction] = useState<TransactionWithProduct | null>(null);
 
     // Table state
 
@@ -95,7 +96,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         setPcsQty(0);
         setNote('');
         setShowResults(false);
-        setEditingTransactionId(null);
+        setEditingTransaction(null);
     }, []);
 
     // Handle Edit button click from table
@@ -104,13 +105,18 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         try {
             const product = await ProductRepo.getProductById(transaction.product_id);
             if (product) {
-                setEditingTransactionId(transaction.id);
-                setSelectedProduct(product);
+                setEditingTransaction(transaction);
+                const historicalProduct = {
+                    ...product,
+                    calculation_type: transaction.calculation_type ?? product.calculation_type,
+                    pcs_per_box: transaction.pcs_per_box ?? product.pcs_per_box,
+                };
+                setSelectedProduct(historicalProduct);
                 setSearchKeyword(product.name);
-                setDate(transaction.created_at.split(' ')[0] || format(new Date(), 'yyyy-MM-dd'));
+                setDate(transaction.created_at.slice(0, 10) || format(new Date(), 'yyyy-MM-dd'));
                 
-                const pcsPerBox = product.pcs_per_box || 1;
-                const isSizeProduct = product.calculation_type === 'SIZE';
+                const pcsPerBox = historicalProduct.pcs_per_box || 10;
+                const isSizeProduct = historicalProduct.calculation_type === 'SIZE';
                 if (!isSizeProduct && pcsPerBox > 1) {
                     setBoxQty(Math.floor(transaction.qty / pcsPerBox));
                     setPcsQty(transaction.qty % pcsPerBox);
@@ -143,12 +149,12 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
             alert(type === 'IN' ? 'Jumlah masuk harus lebih dari 0!' : 'Jumlah keluar harus lebih dari 0!');
             return;
         }
-        if (!editingTransactionId && type === 'OUT' && totalQty > selectedProduct.stock) {
+        if (!editingTransaction && type === 'OUT' && totalQty > selectedProduct.stock) {
             alert(`Stok tidak mencukupi! Stok saat ini: ${selectedProduct.stock}`);
             return;
         }
         const trimmedNote = note.trim();
-        if (!trimmedNote) {
+        if (!trimmedNote && (!editingTransaction || editingTransaction.note?.trim())) {
             alert('Penanggung Jawab/Catatan tidak boleh kosong!');
             return;
         }
@@ -160,41 +166,58 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         if (pending.current) return;
         pending.current = true;
         try {
-        if (editingTransactionId) {
-            const success = await updateTransaction({
-                id: editingTransactionId,
-                qty: totalQty,
-                note: trimmedNote,
-                created_at: date // Assumes the backend will merge the original time
-            });
+            if (editingTransaction) {
+                const changes = {
+                    id: editingTransaction.id,
+                    qty: totalQty === editingTransaction.qty ? undefined : totalQty,
+                    note: trimmedNote === (editingTransaction.note ?? '').trim() ? undefined : trimmedNote,
+                    created_at: date === editingTransaction.created_at.slice(0, 10) ? undefined : date,
+                };
+                let success = await updateTransaction(changes);
+                if (!success) {
+                    const review = /^DATE_BALANCE:(\d+):(\d+)$/.exec(useTransactionStore.getState().error ?? '');
+                    if (review) {
+                        const [before, after] = review.slice(1).map(Number);
+                        const approved = await ask(
+                            `Perubahan urutan transaksi mengubah stok saat ini dari ${before} menjadi ${after}. Simpan perubahan tanggal?`,
+                            { title: 'Periksa saldo stok', kind: 'warning' },
+                        );
+                        if (!approved) return;
+                        success = await updateTransaction({ ...changes, approved_date_balance: [before, after] });
+                    }
+                }
 
-            if (success) {
-                alert('Transaksi berhasil diupdate!');
-                handleReset();
-                loadTransactions();
+                if (success) {
+                    alert('Transaksi berhasil diupdate!');
+                    handleReset();
+                    loadTransactions();
+                } else {
+                    alert(useTransactionStore.getState().error?.startsWith('DATE_BALANCE:') ? 'Saldo berubah lagi. Periksa dan ulangi update.' : useTransactionStore.getState().error || 'Gagal mengupdate transaksi!');
+                }
             } else {
-                alert('Gagal mengupdate transaksi!');
-            }
-        } else {
-            const success = await createTransaction({
-                product_id: selectedProduct.id,
-                user_id: user.id,
-                type: type,
-                qty: totalQty,
-                note: trimmedNote,
-                created_at: date 
-            });
+                const success = await createTransaction({
+                    product_id: selectedProduct.id,
+                    user_id: user.id,
+                    type: type,
+                    qty: totalQty,
+                    note: trimmedNote,
+                    created_at: date
+                });
 
-            if (success) {
-                alert(type === 'IN' ? 'Stok masuk berhasil disimpan!' : 'Stok keluar berhasil disimpan!');
-                handleReset();
-                loadTransactions();
-            } else {
-                alert(type === 'IN' ? 'Gagal menyimpan stok masuk!' : 'Gagal menyimpan stok keluar!');
+                if (success) {
+                    alert(type === 'IN' ? 'Stok masuk berhasil disimpan!' : 'Stok keluar berhasil disimpan!');
+                    handleReset();
+                    loadTransactions();
+                } else {
+                    alert(type === 'IN' ? 'Gagal menyimpan stok masuk!' : 'Gagal menyimpan stok keluar!');
+                }
             }
+        } catch (error) {
+            alert(String(error));
+        } finally {
+            pending.current = false;
         }
-        } finally { pending.current = false; }
-    }, [selectedProduct, boxQty, pcsQty, note, date, user, createTransaction, updateTransaction, type, handleReset, loadTransactions, editingTransactionId]);
+    }, [selectedProduct, boxQty, pcsQty, note, date, user, createTransaction, updateTransaction, type, handleReset, loadTransactions, editingTransaction]);
 
     const handleDeleteTransaction = useCallback(async (id: number) => {
         showConfirm('Apakah Anda yakin ingin menghapus transaksi ini? Stok akan dikembalikan.', async () => {
@@ -276,7 +299,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
                 onSubmit={handleSubmit}
                 onReset={handleReset}
                 isSaving={isSaving}
-                isEditing={!!editingTransactionId}
+                isEditing={!!editingTransaction}
             />
 
             <StockTransactionTable

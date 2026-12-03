@@ -97,6 +97,128 @@ async fn correct(db: &Database, id: i64, qty: Option<i64>) -> Result<i64> {
     .await
 }
 #[test]
+fn edit_movement_metadata_preserves_stock_and_requires_review_across_counts() {
+    tauri::async_runtime::block_on(async {
+        for (kind, balance, after_count) in [("OUT", 6, 4), ("IN", 14, 12)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = fixture(tmp.path()).await;
+            let p = product(&db, "sample", "A", 10).await;
+            move_stock(&db, p, kind, 4, "2026-01-02 09:30:00")
+                .await
+                .unwrap();
+            let id = sqlx::query_scalar(
+                "SELECT id FROM transactions WHERE product_id=? AND is_opening=0",
+            )
+            .bind(p)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            let mut conn = db.pool.acquire().await.unwrap();
+            let mut edit = Input {
+                id: Some(id),
+                note: Some("catatan baru".into()),
+                ..Default::default()
+            };
+            // A note or order-preserving date change must never write a balance.
+            sqlx::query("CREATE TRIGGER no_stock_update BEFORE UPDATE OF stock ON products BEGIN SELECT RAISE(ABORT,'stock touched'); END")
+                .execute(&mut *conn).await.unwrap();
+            write(&mut conn, 1, "update_transaction", &edit)
+                .await
+                .unwrap();
+            edit.created_at = Some("2026-01-03".into());
+            edit.qty = Some(4); // Also support callers that resend the original quantity.
+            write(&mut conn, 1, "update_transaction", &edit)
+                .await
+                .unwrap();
+            write(&mut conn, 1, "update_transaction", &edit)
+                .await
+                .unwrap();
+            assert_eq!(state(&db, p).await, (balance, 2));
+            sqlx::query("DROP TRIGGER no_stock_update")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            adjust(&db, p, 8, "2026-01-04").await;
+            edit.created_at = Some("2026-01-05".into());
+            let error = write(&mut conn, 1, "update_transaction", &edit)
+                .await
+                .unwrap_err();
+            assert_eq!(error, format!("DATE_BALANCE:8:{after_count}"));
+            assert_eq!(state(&db, p).await, (8, 3));
+            let row: (String, String, i64, i64) = sqlx::query_as(
+                "SELECT created_at,note,qty,current_stock_snapshot FROM transactions WHERE id=?",
+            )
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(
+                row,
+                (
+                    "2026-01-03 09:30:00".into(),
+                    "catatan baru".into(),
+                    4,
+                    balance
+                )
+            );
+            edit.approved_date_balance = Some([8, after_count]);
+            write(&mut conn, 1, "update_transaction", &edit)
+                .await
+                .unwrap();
+            drop(conn);
+            db.pool.close().await;
+            drop(db);
+            let reopened = Database::open(tmp.path(), "stock.db").await.unwrap();
+            assert_eq!(state(&reopened, p).await, (after_count, 3));
+        }
+    });
+}
+#[test]
+fn quantity_edit_replaces_original_movement_once() {
+    tauri::async_runtime::block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = fixture(tmp.path()).await;
+        let p = product(&db, "sample", "A", 10).await;
+        move_stock(&db, p, "IN", 7, "2026-01-02").await.unwrap();
+        move_stock(&db, p, "OUT", 4, "2026-01-03").await.unwrap();
+        for (id, qty, incoming, outgoing) in [
+            (2, 9, 9, 4),
+            (2, 5, 5, 4),
+            (3, 6, 5, 6),
+            (3, 2, 5, 2),
+            (3, 2, 5, 2),
+        ] {
+            correct(&db, id, Some(qty)).await.unwrap();
+            assert_eq!(state(&db, p).await, (10 + incoming - outgoing, 3));
+            let history: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT qty,current_stock_snapshot FROM transactions ORDER BY created_at,id",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                history,
+                vec![
+                    (10, 10),
+                    (incoming, 10 + incoming),
+                    (outgoing, 10 + incoming - outgoing)
+                ]
+            );
+        }
+        assert!(correct(&db, 3, Some(16)).await.is_err());
+        assert_eq!(state(&db, p).await, (13, 3));
+        assert_eq!(
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT qty,current_stock_snapshot FROM transactions WHERE id=3"
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+            (2, 13)
+        );
+    })
+}
+#[test]
 fn concurrent_out_and_atomic_failure() {
     tauri::async_runtime::block_on(async {
         let temp = tempfile::tempdir().unwrap();

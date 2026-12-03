@@ -18,6 +18,7 @@ pub struct Input {
     pub qty: Option<i64>,
     pub physical_count: Option<i64>,
     pub expected_stock: Option<i64>,
+    pub approved_date_balance: Option<[i64; 2]>,
     pub note: Option<String>,
     pub created_at: Option<String>,
     pub transaction_date: Option<String>,
@@ -210,15 +211,17 @@ async fn movement(
         set_stock(c, p, new_stock).await
     }
 }
-async fn correct(c: &mut SqliteConnection, input: &Input, delete: bool) -> Result<i64> {
+async fn correct(c: &mut SqliteConnection, input: &Input, action: &str) -> Result<i64> {
+    let delete = action == "delete_transaction";
     let id = input.id.ok_or("ID transaksi diperlukan.")?;
-    let (p, kind, stamp, physical): (i64, String, String, Option<i64>) = sqlx::query_as(
-        "SELECT product_id,type,created_at,physical_count FROM transactions WHERE id=?",
-    )
-    .bind(id)
-    .fetch_one(&mut *c)
-    .await
-    .map_err(err)?;
+    let (p, kind, stamp, physical, old_qty): (i64, String, String, Option<i64>, i64) =
+        sqlx::query_as(
+            "SELECT product_id,type,created_at,physical_count,qty FROM transactions WHERE id=?",
+        )
+        .bind(id)
+        .fetch_one(&mut *c)
+        .await
+        .map_err(err)?;
     if kind == "ADJUSTMENT" && !delete {
         return Err("Adjustment tidak dapat diedit.".into());
     }
@@ -235,6 +238,50 @@ async fn correct(c: &mut SqliteConnection, input: &Input, delete: bool) -> Resul
             .map_err(err)?;
         return Ok(p);
     }
+    let new_stamp = match input.created_at.as_deref() {
+        Some(value) => date(Some(value), Some(&stamp))?,
+        None => stamp.clone(),
+    };
+    let metadata_only = !delete && input.qty.is_none_or(|qty| qty == old_qty);
+    if metadata_only {
+        let changes_order = new_stamp != stamp
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM transactions WHERE product_id=? AND id<>?
+             AND (created_at,id)>(min(?,?),?) AND (created_at,id)<(max(?,?),?))",
+            )
+            .bind(p)
+            .bind(id)
+            .bind(&stamp)
+            .bind(&new_stamp)
+            .bind(id)
+            .bind(&stamp)
+            .bind(&new_stamp)
+            .bind(id)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(err)?;
+        if !changes_order {
+            sqlx::query("UPDATE transactions SET note=COALESCE(?,note),created_at=? WHERE id=?")
+                .bind(&input.note)
+                .bind(&new_stamp)
+                .bind(id)
+                .execute(c)
+                .await
+                .map_err(err)?;
+            return Ok(p);
+        }
+    }
+    let previous_stock: Option<i64> = if metadata_only && action == "update_transaction" {
+        Some(
+            sqlx::query_scalar("SELECT stock FROM products WHERE id=?")
+                .bind(p)
+                .fetch_one(&mut *c)
+                .await
+                .map_err(err)?,
+        )
+    } else {
+        None
+    };
     let starting = base(c, p).await?;
     if delete {
         sqlx::query("DELETE FROM transactions WHERE id=?")
@@ -248,9 +295,19 @@ async fn correct(c: &mut SqliteConnection, input: &Input, delete: bool) -> Resul
                 return Err("Jumlah harus positif.".into());
             }
         }
-        sqlx::query("UPDATE transactions SET qty=COALESCE(?,qty),note=COALESCE(?,note),created_at=? WHERE id=?").bind(input.qty).bind(&input.note).bind(date(input.created_at.as_deref(),Some(&stamp))?).bind(id).execute(&mut *c).await.map_err(err)?;
+        sqlx::query("UPDATE transactions SET qty=COALESCE(?,qty),note=COALESCE(?,note),created_at=? WHERE id=?").bind(input.qty).bind(&input.note).bind(new_stamp).bind(id).execute(&mut *c).await.map_err(err)?;
     }
     replay(c, p, starting).await?;
+    if let Some(before) = previous_stock {
+        let after: i64 = sqlx::query_scalar("SELECT stock FROM products WHERE id=?")
+            .bind(p)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(err)?;
+        if before != after && input.approved_date_balance != Some([before, after]) {
+            return Err(format!("DATE_BALANCE:{before}:{after}"));
+        }
+    }
     Ok(p)
 }
 async fn product(c: &mut SqliteConnection, user: i64, input: &Input, create: bool) -> Result<i64> {
@@ -303,7 +360,7 @@ async fn product(c: &mut SqliteConnection, user: i64, input: &Input, create: boo
                         note: input.note.clone(),
                         ..Default::default()
                     },
-                    false,
+                    "update_product",
                 )
                 .await?;
             }
@@ -352,9 +409,7 @@ pub async fn write(
             movement(&mut tx, p, user, input, false, kind).await?;
             p
         }
-        "update_transaction" | "delete_transaction" => {
-            correct(&mut tx, input, action == "delete_transaction").await?
-        }
+        "update_transaction" | "delete_transaction" => correct(&mut tx, input, action).await?,
         _ => return Err("Operasi tidak dikenal.".into()),
     };
     tx.commit().await.map_err(err)?;

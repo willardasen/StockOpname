@@ -81,6 +81,7 @@ export interface CreateTransactionInput {
 }
 
 export interface UpdateTransactionInput extends Partial<CreateTransactionInput> {
+    approved_date_balance?: [number, number];
     id: number;
 }
 
