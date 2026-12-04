@@ -1,8 +1,59 @@
 use crate::database::{err, Database, Result, Session};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
 use std::time::{Duration, Instant};
+use std::{io::Write, path::Path};
 use tauri::State;
+
+const SESSION_SECONDS: i64 = 3 * 24 * 60 * 60;
+
+pub async fn resume(c: &mut SqliteConnection, path: &Path) -> Result<Session> {
+    let Ok(token) = std::fs::read(path.with_extension("session")) else {
+        return Ok(Session::default());
+    };
+    if token.len() != 32 {
+        return Ok(Session::default());
+    }
+    let digest = format!("{:x}", Sha256::digest(token));
+    let row: Option<(i64,i64)> = sqlx::query_as("SELECT user_id,expires_at FROM remembered_session JOIN users ON users.id=user_id WHERE slot=1 AND digest=? AND expires_at>?")
+        .bind(digest).bind(chrono::Utc::now().timestamp()).fetch_optional(c).await.map_err(err)?;
+    Ok(row
+        .map(|(id, expires_at)| Session {
+            user: Some(id),
+            expires_at,
+            ..Default::default()
+        })
+        .unwrap_or_default())
+}
+
+async fn remember(c: &mut SqliteConnection, path: &Path, id: i64) -> Result<Session> {
+    let mut token = [0u8; 32];
+    getrandom::fill(&mut token).map_err(err)?;
+    let expires_at = chrono::Utc::now().timestamp() + SESSION_SECONDS;
+    let digest = format!("{:x}", Sha256::digest(token));
+    sqlx::query(
+        "INSERT OR REPLACE INTO remembered_session(slot,user_id,digest,expires_at) VALUES(1,?,?,?)",
+    )
+    .bind(id)
+    .bind(digest)
+    .bind(expires_at)
+    .execute(c)
+    .await
+    .map_err(err)?;
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("Lokasi profil tidak valid.")?)
+            .map_err(err)?;
+    file.write_all(&token)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(err)?;
+    file.persist(path.with_extension("session")).map_err(err)?;
+    Ok(Session {
+        user: Some(id),
+        expires_at,
+        ..Default::default()
+    })
+}
 
 #[derive(Serialize)]
 pub struct User {
@@ -27,6 +78,7 @@ async fn user(pool: &sqlx::SqlitePool, id: i64) -> Result<User> {
 pub struct Status {
     setup: bool,
     user: Option<User>,
+    expires_at: Option<i64>,
 }
 #[tauri::command]
 pub async fn auth_status(db: State<'_, Database>) -> Result<Status> {
@@ -35,12 +87,13 @@ pub async fn auth_status(db: State<'_, Database>) -> Result<Status> {
         .fetch_one(&db.pool)
         .await
         .map_err(err)?;
-    let account = match session.user {
+    let account = match session.active_user() {
         Some(id) => Some(user(&db.pool, id).await?),
         None => None,
     };
     Ok(Status {
         setup,
+        expires_at: account.as_ref().map(|_| session.expires_at),
         user: account,
     })
 }
@@ -65,7 +118,7 @@ pub async fn create_account(
     first: bool,
 ) -> Result<User> {
     let mut session = db.session.write().await;
-    if !first && session.user.is_none() {
+    if !first && session.active_user().is_none() {
         return Err("Silakan masuk.".into());
     }
     let name = username.trim();
@@ -89,9 +142,14 @@ pub async fn create_account(
         .await
         .map_err(err)?
         .last_insert_rowid();
+    let login = if first {
+        Some(remember(&mut tx, &db.path, id).await?)
+    } else {
+        None
+    };
     tx.commit().await.map_err(err)?;
-    if first {
-        session.user = Some(id)
+    if let Some(login) = login {
+        *session = login;
     }
     user(&db.pool, id).await
 }
@@ -148,15 +206,25 @@ pub async fn authenticate(
             .await
             .map_err(err)?;
     }
-    *session = Session {
-        user: Some(id),
-        ..Default::default()
-    };
+    let mut tx = db.pool.begin().await.map_err(err)?;
+    let login = remember(&mut tx, &db.path, id).await?;
+    tx.commit().await.map_err(err)?;
+    *session = login;
     user(&db.pool, id).await
 }
 #[tauri::command]
 pub async fn logout(db: State<'_, Database>) -> Result<()> {
-    db.session.write().await.user = None;
+    forget(&db).await
+}
+pub async fn forget(db: &Database) -> Result<()> {
+    let mut session = db.session.write().await;
+    sqlx::query("DELETE FROM remembered_session")
+        .execute(&db.pool)
+        .await
+        .map_err(err)?;
+    *session = Session::default();
+    // Revocation in SQLite also covers a missing or locked token file.
+    let _ = std::fs::remove_file(db.path.with_extension("session"));
     Ok(())
 }
 #[tauri::command]

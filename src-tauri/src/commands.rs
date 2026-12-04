@@ -88,6 +88,14 @@ async fn snapshot(c: &mut SqliteConnection, path: &Path) -> Result<()> {
         .execute(c)
         .await
         .map_err(err)?;
+    let mut copy = SqliteConnection::connect_with(&options(path))
+        .await
+        .map_err(err)?;
+    sqlx::query("DROP TABLE IF EXISTS remembered_session")
+        .execute(&mut copy)
+        .await
+        .map_err(err)?;
+    copy.close().await.map_err(err)?;
     std::fs::File::options()
         .write(true)
         .open(path)
@@ -119,7 +127,7 @@ async fn inspect_source(c: &mut SqliteConnection) -> Result<()> {
         let sql: String = row.get(2);
         match kind {
             "table"
-                if TABLES.contains(&name.as_str())
+                if (TABLES.contains(&name.as_str()) || name == "remembered_session")
                     && !sql.to_uppercase().contains("VIRTUAL TABLE") =>
             {
                 tables.push(name)
@@ -197,6 +205,10 @@ pub async fn restore(db: &Database, path: &Path) -> Result<PathBuf> {
         .await
         .map_err(err)?;
     let mut tx = live.begin_with("BEGIN IMMEDIATE").await.map_err(err)?;
+    sqlx::query("DELETE FROM main.remembered_session")
+        .execute(&mut *tx)
+        .await
+        .map_err(err)?;
     for table in TABLES.iter().rev() {
         sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!("DELETE FROM main.{table}"))
             .build()
@@ -238,7 +250,7 @@ pub async fn import_database(app: AppHandle, db: State<'_, Database>) -> Result<
         .session
         .try_write()
         .map_err(|_| "Database sedang digunakan. Coba lagi.")?;
-    session.user.ok_or("Silakan masuk kembali.")?;
+    session.active_user().ok_or("Silakan masuk kembali.")?;
     let Some(path) = app
         .dialog()
         .file()
@@ -252,7 +264,7 @@ pub async fn import_database(app: AppHandle, db: State<'_, Database>) -> Result<
     ))
 }
 pub async fn restore_session(db: &Database, session: &mut Session, path: &Path) -> Result<PathBuf> {
-    session.user.ok_or("Silakan masuk kembali.")?;
+    session.active_user().ok_or("Silakan masuk kembali.")?;
     let saved = restore(db, path).await?;
     *session = Session::default();
     Ok(saved)

@@ -8,7 +8,7 @@ pub async fn reset_stock(db: State<'_, Database>, password: String) -> Result<bo
         .session
         .try_write()
         .map_err(|_| "Penyimpanan data sedang berlangsung. Coba lagi.")?;
-    let user = session.user.ok_or("Silakan masuk kembali.")?;
+    let user = session.active_user().ok_or("Silakan masuk kembali.")?;
     reset_stock_for_user(&db.pool, user, password).await
 }
 

@@ -28,8 +28,16 @@ pub const MAX_QTY: i64 = 9_007_199_254_740_991;
 #[derive(Default)]
 pub struct Session {
     pub user: Option<i64>,
+    pub expires_at: i64,
     pub failures: u32,
     pub retry_at: Option<std::time::Instant>,
+}
+
+impl Session {
+    pub fn active_user(&self) -> Option<i64> {
+        self.user
+            .filter(|_| chrono::Utc::now().timestamp() < self.expires_at)
+    }
 }
 
 pub struct Database {
@@ -62,17 +70,20 @@ impl Database {
             .await
             .map_err(err)?;
         migrate(&mut c).await?;
+        sqlx::query("CREATE TABLE IF NOT EXISTS remembered_session (slot INTEGER PRIMARY KEY CHECK(slot=1), user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, digest TEXT NOT NULL, expires_at INTEGER NOT NULL)")
+            .execute(&mut *c).await.map_err(err)?;
+        let session = crate::auth::resume(&mut c, &path).await?;
         drop(c);
         Ok(Self {
             pool,
             path,
-            session: RwLock::default(),
+            session: RwLock::new(session),
             _instance: instance,
         })
     }
     pub async fn authenticated(&self) -> Result<(RwLockReadGuard<'_, Session>, i64)> {
         let guard = self.session.read().await;
-        let id = guard.user.ok_or("Silakan masuk kembali.")?;
+        let id = guard.active_user().ok_or("Silakan masuk kembali.")?;
         Ok((guard, id))
     }
 }

@@ -219,6 +219,44 @@ fn quantity_edit_replaces_original_movement_once() {
     })
 }
 #[test]
+fn remembered_login_survives_restart_until_expiry_or_logout() {
+    tauri::async_runtime::block_on(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = fixture(tmp.path()).await;
+        let before = chrono::Utc::now().timestamp();
+        auth::authenticate(&db, "test".into(), "fixture only".into(), None)
+            .await
+            .unwrap();
+        let expiry = db.session.read().await.expires_at;
+        assert!((before + 259200..=chrono::Utc::now().timestamp() + 259200).contains(&expiry));
+        db.pool.close().await;
+        drop(db);
+        let db = Database::open(tmp.path(), "stock.db").await.unwrap();
+        assert_eq!(db.authenticated().await.unwrap().1, 1);
+        assert_eq!(db.session.read().await.expires_at, expiry);
+        db.session.write().await.expires_at = chrono::Utc::now().timestamp();
+        assert!(db.authenticated().await.is_err());
+        sqlx::query("UPDATE remembered_session SET expires_at=0")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        db.pool.close().await;
+        drop(db);
+        let db = Database::open(tmp.path(), "stock.db").await.unwrap();
+        assert!(db.authenticated().await.is_err());
+        auth::authenticate(&db, "test".into(), "fixture only".into(), None)
+            .await
+            .unwrap();
+        let token = std::fs::read(db.path.with_extension("session")).unwrap();
+        auth::forget(&db).await.unwrap();
+        std::fs::write(db.path.with_extension("session"), token).unwrap();
+        db.pool.close().await;
+        drop(db);
+        let db = Database::open(tmp.path(), "stock.db").await.unwrap();
+        assert!(db.authenticated().await.is_err());
+    })
+}
+#[test]
 fn concurrent_out_and_atomic_failure() {
     tauri::async_runtime::block_on(async {
         let temp = tempfile::tempdir().unwrap();

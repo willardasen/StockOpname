@@ -4,7 +4,7 @@ import type { LoginCredentials, CreateUserInput } from '@/types/auth';
 import { readData } from './db';
 
 export const AuthRepo = {
-  status: () => invoke<{ setup: boolean; user: User | null }>('auth_status'),
+  status: () => invoke<{ setup: boolean; user: User | null; expires_at: number | null }>('auth_status'),
   login: (credentials: LoginCredentials, newPassword?: string) =>
     invoke<User>('login', { ...credentials, newPassword }),
   logout: () => invoke<void>('logout'),
