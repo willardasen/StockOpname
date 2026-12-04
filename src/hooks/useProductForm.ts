@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { ProductRepo, type SizeLine } from '@/repositories/ProductRepo';
+import { useRef, useState } from 'react';
 import { useProductStore } from '@/stores';
 import type { Product, CreateProductInput } from '@/types/database';
 import { format } from 'date-fns';
@@ -67,9 +68,21 @@ export function useProductForm() {
         setShowModal(true);
     };
 
-    const handleSubmit = async (e: React.FormEvent) => {
+    const batchPending = useRef(false);
+    const handleSubmit = async (e: React.FormEvent, lines?: SizeLine[]) => {
         e.preventDefault();
 
+        if (lines && !isEditing) {
+            if (batchPending.current) return;
+            batchPending.current = true;
+            try {
+                await ProductRepo.sizeBatch('create', formData, lines);
+                useProductStore.setState(s => ({revision:s.revision+1}));
+                setShowModal(false);
+            } catch(error) { alert(String(error)); }
+            finally {batchPending.current=false;}
+            return;
+        }
         if (isEditing && selectedProduct) {
             // When editing, exclude only stock (stock should only change via transactions)
             const editData = { ...formData };

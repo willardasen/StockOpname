@@ -16,6 +16,7 @@ interface VirtualTableProps<T> {
   rowHeight?: number; // Used as estimated height
   className?: string;
   emptyMessage?: string;
+  onRowClick?: (row: T) => void;
   highlightLowStock?: boolean;
 }
 
@@ -25,6 +26,7 @@ export function VirtualTable<T extends { id: number; stock?: number; min_stock?:
   rowHeight = 48,
   className,
   emptyMessage = 'Tidak ada data',
+  onRowClick,
   highlightLowStock = false,
 }: VirtualTableProps<T>) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -125,6 +127,7 @@ export function VirtualTable<T extends { id: number; stock?: number; min_stock?:
             return (
               <div
                 key={row.id}
+                onClick={onRowClick ? e => { if (!(e.target as Element).closest('button,a,input')) onRowClick(row); } : undefined}
                 data-index={virtualRow.index}
                 ref={rowVirtualizer.measureElement}
                 className={cn(

@@ -14,6 +14,7 @@ export interface UserWithPassword extends User {
 }
 
 export interface Product {
+    variants_json?: string | null;
     id: number;
     name: string;
     brand: string | null;

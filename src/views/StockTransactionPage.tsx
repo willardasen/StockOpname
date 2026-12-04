@@ -1,3 +1,6 @@
+import { sizeLines, type SizeValues } from '@/repositories/ProductRepo';
+import { SizeGrid } from '@/components/common/SizeGrid';
+import { variants } from '@/repositories/ProductRepo';
 import { totalQuantity } from '@/lib/quantity';
 import { usePagedQuery } from '@/hooks/usePagedQuery';
 import { useState, useCallback, useRef } from 'react';
@@ -27,6 +30,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
     const [searchResults, setSearchResults] = useState<Product[]>([]);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
     const [boxQty, setBoxQty] = useState<number>(0);
+    const [sizes,setSizes] = useState<SizeValues>({});
     const [pcsQty, setPcsQty] = useState<number>(0);
     const [note, setNote] = useState('');
     const [showResults, setShowResults] = useState(false);
@@ -68,7 +72,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
 
         setIsSearching(true);
         try {
-            const results = await ProductRepo.searchProducts(searchKeyword);
+            const results = await ProductRepo.models(searchKeyword);
             setSearchResults(results);
             setShowResults(true);
         } finally {
@@ -78,6 +82,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
 
     // Select product
     const handleSelectProduct = useCallback((product: Product) => {
+        setSizes({});
         setSelectedProduct(product);
         setBoxQty(0);
         setPcsQty(0);
@@ -92,6 +97,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         setSearchKeyword('');
         setSearchResults([]);
         setSelectedProduct(null);
+        setSizes({});
         setBoxQty(0);
         setPcsQty(0);
         setNote('');
@@ -145,11 +151,12 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         const pcsPerBox = selectedProduct.pcs_per_box || 10;
         const totalQty = totalQuantity(selectedProduct.calculation_type ?? 'BOX', pcsPerBox, boxQty, pcsQty);
 
-        if (!Number.isSafeInteger(totalQty) || totalQty <= 0) {
+        const batch = !!selectedProduct.variants_json && !editingTransaction;
+        if (!batch && (!Number.isSafeInteger(totalQty) || totalQty <= 0)) {
             alert(type === 'IN' ? 'Jumlah masuk harus lebih dari 0!' : 'Jumlah keluar harus lebih dari 0!');
             return;
         }
-        if (!editingTransaction && type === 'OUT' && totalQty > selectedProduct.stock) {
+        if (!batch && !editingTransaction && type === 'OUT' && totalQty > selectedProduct.stock) {
             alert(`Stok tidak mencukupi! Stok saat ini: ${selectedProduct.stock}`);
             return;
         }
@@ -166,7 +173,13 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         if (pending.current) return;
         pending.current = true;
         try {
-            if (editingTransaction) {
+            if (batch) {
+                await ProductRepo.sizeBatch(type,{brand:selectedProduct.brand ?? undefined, brand_type:selectedProduct.brand_type ?? undefined,
+                    type_number:selectedProduct.type_number ?? undefined,color:selectedProduct.color ?? undefined,created_at:date,note:trimmedNote},sizeLines(sizes));
+                handleReset();
+                loadTransactions();
+                alert('Transaksi per ukuran berhasil disimpan.');
+            } else if (editingTransaction) {
                 const changes = {
                     id: editingTransaction.id,
                     qty: totalQty === editingTransaction.qty ? undefined : totalQty,
@@ -217,7 +230,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
         } finally {
             pending.current = false;
         }
-    }, [selectedProduct, boxQty, pcsQty, note, date, user, createTransaction, updateTransaction, type, handleReset, loadTransactions, editingTransaction]);
+    }, [sizes, selectedProduct, boxQty, pcsQty, note, date, user, createTransaction, updateTransaction, type, handleReset, loadTransactions, editingTransaction]);
 
     const handleDeleteTransaction = useCallback(async (id: number) => {
         showConfirm('Apakah Anda yakin ingin menghapus transaksi ini? Stok akan dikembalikan.', async () => {
@@ -290,6 +303,7 @@ export function StockTransactionPage({ type }: StockTransactionPageProps) {
                 onSearch={handleSearch}
                 onSelectProduct={handleSelectProduct}
                 selectedProduct={selectedProduct}
+                sizeGrid={selectedProduct?.variants_json && !editingTransaction ? <SizeGrid values={sizes} onChange={setSizes} products={variants(selectedProduct)} outgoing={type==='OUT'} /> : undefined}
                 boxQty={boxQty}
                 setBoxQty={setBoxQty}
                 pcsQty={pcsQty}

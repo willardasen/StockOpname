@@ -556,3 +556,107 @@ fn legacy_migration_preserves_ids_and_unknown_history() {
         );
     })
 }
+
+#[test]
+fn size_models_preserve_variants_and_batch_atomicity() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fixture(dir.path()).await;
+        sqlx::query("UPDATE brands SET calculation_type='SIZE',pcs_per_box=1 WHERE name='A'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut c = db.pool.acquire().await.unwrap();
+        let mut input = Input {
+            brand: Some("A".into()),
+            brand_type: Some("MF".into()),
+            type_number: Some("202".into()),
+            color: Some("Kopi".into()),
+            ..Default::default()
+        };
+        let lines = |pairs: &[(&str, i64)]| {
+            pairs
+                .iter()
+                .map(|(size, qty)| {
+                    serde_json::from_value(serde_json::json!({"size":size,"qty":qty})).unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let batch = crate::inventory::batch;
+        batch(
+            &mut c,
+            1,
+            "create",
+            &input,
+            &lines(&[("40", 2), ("41", 2), ("42", 2), ("43", 2), ("44", 0)]),
+        )
+        .await
+        .unwrap();
+        input.color = Some("Putih".into());
+        batch(&mut c, 1, "create", &input, &lines(&[("40", 1)]))
+            .await
+            .unwrap();
+        input.color = Some("Kopi".into());
+        let page = |offset| {
+            serde_json::from_value(serde_json::json!({"limit":1,"offset":offset})).unwrap()
+        };
+        let first = queries::read(&db.pool, "models", &page(0)).await.unwrap();
+        assert_eq!(first[0]["name"], "A MF 202 Kopi");
+        assert_eq!(first[0]["stock"], 8);
+        let variants: Vec<serde_json::Value> =
+            serde_json::from_str(first[0]["variants_json"].as_str().unwrap()).unwrap();
+        assert_eq!(variants.len(), 5);
+        assert_eq!(
+            queries::read(&db.pool, "models", &page(1)).await.unwrap()[0]["name"],
+            "A MF 202 Putih"
+        );
+        assert_eq!(
+            queries::read(&db.pool, "models_count", &page(0))
+                .await
+                .unwrap()[0]["count"],
+            2
+        );
+        input.note = Some("fixture".into());
+        batch(
+            &mut c,
+            1,
+            "IN",
+            &input,
+            &lines(&[("40", 2), ("41", 3), ("45", 1)]),
+        )
+        .await
+        .unwrap();
+        let before: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions")
+            .fetch_one(&mut *c)
+            .await
+            .unwrap();
+        let failure = batch(&mut c, 1, "OUT", &input, &lines(&[("40", 2), ("45", 2)]))
+            .await
+            .unwrap_err();
+        assert!(failure.contains("45"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM transactions")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap(),
+            before
+        );
+        batch(&mut c, 1, "OUT", &input, &lines(&[("40", 3), ("45", 1)]))
+            .await
+            .unwrap();
+        drop(c);
+        db.pool.close().await;
+        drop(db);
+        let db = Database::open(dir.path(), "stock.db").await.unwrap();
+        let model = &queries::read(&db.pool, "models", &page(0)).await.unwrap()[0];
+        assert_eq!(model["stock"], 10);
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(model["variants_json"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| r["stock"].as_i64().unwrap())
+                .sum::<i64>(),
+            10
+        );
+    });
+}

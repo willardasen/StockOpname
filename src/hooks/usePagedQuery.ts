@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { readData, type Filter } from '@/repositories/db';
 
-export function usePagedQuery<T>(kind: 'products' | 'history', filter: Filter, size = 50, revision = 0) {
+export function usePagedQuery<T>(kind: 'products' | 'history' | 'models', filter: Filter, size = 50, revision = 0) {
   const key = JSON.stringify(filter);
   const [cursor, setCursor] = useState({ key, page: 1 });
   const page = cursor.key === key ? cursor.page : 1;

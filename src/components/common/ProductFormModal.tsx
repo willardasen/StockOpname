@@ -1,5 +1,8 @@
+import { sizeLines, type SizeValues } from '@/repositories/ProductRepo';
+import { SizeGrid } from './SizeGrid';
+import type { SizeLine } from '@/repositories/ProductRepo';
 import { formatQuantity as formatNumber, parseQuantity as parseNumber } from '@/lib/quantity';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -14,7 +17,7 @@ interface ProductFormModalProps {
   isEditing: boolean;
   formData: CreateProductInput;
   setFormData: (data: CreateProductInput) => void;
-  onSubmit: (e: React.FormEvent) => void;
+  onSubmit: (e: React.FormEvent, lines?: SizeLine[]) => void;
   onDelete: () => void;
   isLoading: boolean;
 }
@@ -49,6 +52,7 @@ export function ProductFormModal({
   const selectedBrandObj = brands.find(b => b.name.toLowerCase().trim() === (formData.brand || '').toLowerCase().trim());
   const selectedBrandId = selectedBrandObj?.id;
   const pcsPerBox = selectedBrandObj?.pcs_per_box || 1;
+  const [sizes,setSizes] = useState<SizeValues>({});
   const isShoeSize = selectedBrandObj?.calculation_type === 'SIZE';
 
   const filteredBrandTypes = useMemo(() => {
@@ -86,6 +90,7 @@ export function ProductFormModal({
   }, [formData.brand, formData.brand_type, formData.type_number, formData.color, formData.size, formData.name, brands, brandTypes, typeNumbers, colors, setFormData, formData]);
 
   const handleBrandChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+      setSizes({});
       const newBrand = e.target.value;
       // Reset dependent fields when brand changes
       setFormData({ 
@@ -109,7 +114,7 @@ export function ProductFormModal({
       if (![formData.stock, formData.min_stock].every(n => Number.isSafeInteger(n) && Number(n) >= 0)) {
         alert('Masukkan jumlah bulat yang valid.'); return;
       }
-      onSubmit(e);
+      try { onSubmit(e, isShoeSize && !isEditing ? sizeLines(sizes) : undefined); } catch (error) { alert(String(error)); }
   };
 
   if (!isOpen) return null;
@@ -215,7 +220,7 @@ export function ProductFormModal({
               </div>
 
               {/* Size Input - only for shoe-size brands */}
-              {isShoeSize && (
+              {isShoeSize && isEditing && (
                 <div className="col-span-2 sm:col-span-1">
                   <Label htmlFor="size">No. Sepatu / Size</Label>
                   <Input
@@ -262,14 +267,14 @@ export function ProductFormModal({
                 />
               </div>
 
-              <div className="col-span-2 sm:col-span-1">
+              <div className={isShoeSize && !isEditing ? "col-span-2" : "col-span-2 sm:col-span-1"}>
                 <Label htmlFor="stock">Stok {isEditing && <span className="text-xs text-muted-foreground">(Read-only)</span>}</Label>
                 <Input
                   id="stock"
                   type="hidden"
                   value={formData.stock}
                 />
-                {isShoeSize ? (
+                {isShoeSize && !isEditing ? <SizeGrid values={sizes} onChange={setSizes}/> : isShoeSize ? (
                   /* SIZE brand: single Pasang input */
                   <div>
                     <Input

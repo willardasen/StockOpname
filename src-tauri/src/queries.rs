@@ -79,7 +79,7 @@ fn dates(q: &mut QueryBuilder<Sqlite>, col: &str, f: &Filter) {
     }
 }
 pub async fn read(pool: &sqlx::SqlitePool, kind: &str, f: &Filter) -> Result<Vec<Value>> {
-    let count = matches!(kind, "products_count" | "history_count");
+    let count = matches!(kind, "products_count" | "history_count" | "models_count");
     let kind = kind
         .strip_suffix("_count")
         .filter(|_| count)
@@ -90,6 +90,36 @@ pub async fn read(pool: &sqlx::SqlitePool, kind: &str, f: &Filter) -> Result<Vec
         ""
     });
     match kind {
+        "models" => {
+            q.push("WITH catalog AS (").push(PRODUCT).push(" WHERE p.is_active=1),
+                models AS (SELECT *, trim(brand || ' ' || trim(coalesce(brand_type,'') || ' ' || coalesce(type_number,'')) || ' ' || color) AS model_name, count(*) OVER (PARTITION BY brand,coalesce(brand_type,''),coalesce(type_number,''),color,size) AS same_size FROM catalog),
+                keyed AS (SELECT *, CASE WHEN calculation_type='SIZE' AND trim(size)<>'' AND trim(color)<>'' AND
+                (trim(coalesce(brand_type,''))<>'' OR trim(coalesce(type_number,''))<>'') AND same_size=1
+                THEN json_array(brand,coalesce(brand_type,''),coalesce(type_number,''),color) ELSE NULL END AS model_key FROM models)
+                SELECT p.*,min(p.id) AS id,CASE WHEN model_key IS NULL THEN name ELSE model_name END AS name,
+                CASE WHEN model_key IS NULL THEN size ELSE NULL END AS size, sum(stock) AS stock,CASE WHEN model_key IS NULL THEN NULL ELSE json_group_array(json_object(
+                'id',id,'size',size,'name',name,'stock',stock,'min_stock',min_stock,'created_at',created_at)) END AS variants_json
+                FROM keyed p WHERE 1=1");
+            for (column, value) in [
+                ("brand", &f.brand),
+                ("brand_type", &f.brand_type),
+                ("type_number", &f.type_number),
+                ("color", &f.color),
+            ] {
+                if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
+                    q.push(" AND ").push(column).push("=").push_bind(v);
+                }
+            }
+            q.push(" GROUP BY coalesce(model_key,id)");
+            if let Some(v) = f.keyword.as_deref().filter(|v| !v.trim().is_empty()) {
+                q.push(" HAVING max(p.name LIKE ")
+                    .push_bind(format!("%{}%", v.trim()))
+                    .push(")");
+            }
+            q.push(
+                " ORDER BY CASE WHEN model_key IS NULL THEN p.name ELSE model_name END,min(p.id)",
+            );
+        }
         "products" | "product" | "low_stock" => {
             q.push(PRODUCT).push(" WHERE 1=1");
             if kind == "product" {

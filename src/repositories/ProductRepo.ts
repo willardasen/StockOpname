@@ -1,7 +1,27 @@
+import { invoke } from '@tauri-apps/api/core';
 import type { Product, CreateProductInput, UpdateProductInput } from '@/types/database';
 import { readData, writeInventory, type Filter } from './db';
 
+export type SizeValues = Record<string, string>;
+export function sizeLines(values: SizeValues) {
+  const lines = Object.entries(values).filter(([,v]) => v !== '').map(([size,v]) => {
+    const qty = Number(v);
+    if (!/^\d+$/.test(v) || !Number.isSafeInteger(qty)) throw new Error(`Jumlah ukuran ${size} harus bilangan bulat.`);
+    return { size, qty };
+  });
+  if (!lines.length) throw new Error('Isi jumlah untuk minimal satu ukuran.');
+  return lines;
+}
+export type SizeLine = { size: string; qty: number };
+export function variants(model: Product): Product[] {
+  if (!model.variants_json) return [];
+  const rows: Partial<Product>[] = JSON.parse(model.variants_json);
+  return rows.map(row => ({ ...model, ...row, variants_json: null })).sort((a,b) => (a.size ?? '').localeCompare(b.size ?? '', 'id', {numeric:true}));
+}
 export const ProductRepo = {
+  models: (keyword: string) => readData<Product>('models', { keyword, limit: 100 }),
+  sizeBatch: (action: 'create' | 'IN' | 'OUT', input: Partial<CreateProductInput> & { created_at?: string }, lines: SizeLine[]) =>
+    invoke<void>('size_batch', {action, input, lines}),
   list: (filter: Filter) => readData<Product>('products', filter),
   getAllProducts: (limit?: number) => readData<Product>('products', { limit }),
   searchProducts: (keyword: string) => readData<Product>('products', { keyword, limit: 100 }),

@@ -30,6 +30,7 @@ pub fn run() {
             auth::delete_account,
             queries::read_data,
             queries::inventory_write,
+            inventory::size_batch,
             queries::master_write,
             queries::save_count_today,
             queries::delete_count,

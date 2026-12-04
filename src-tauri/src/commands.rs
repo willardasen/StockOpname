@@ -104,7 +104,8 @@ async fn snapshot(c: &mut SqliteConnection, path: &Path) -> Result<()> {
     let mut check = SqliteConnection::connect_with(&options(path).read_only(true))
         .await
         .map_err(err)?;
-    validate(&mut check).await
+    validate(&mut check).await?;
+    check.close().await.map_err(err)
 }
 pub async fn export_db(db: &Database, path: &Path) -> Result<()> {
     safe_destination(&db.path, path)?;

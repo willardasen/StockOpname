@@ -19,6 +19,7 @@ interface TransactionFormProps {
   onSearch: () => void;
   onSelectProduct: (product: Product) => void;
   selectedProduct: Product | null;
+  sizeGrid?: React.ReactNode;
   boxQty: number;
   setBoxQty: (qty: number) => void;
   pcsQty: number;
@@ -43,6 +44,7 @@ export const StockTransactionForm = memo(({
   onSearch,
   onSelectProduct,
   selectedProduct,
+  sizeGrid,
   boxQty,
   setBoxQty,
   pcsQty,
@@ -179,9 +181,9 @@ export const StockTransactionForm = memo(({
         {/* Quantity and Note */}
         {selectedProduct && (
           <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="space-y-2">
+            <div className={sizeGrid ? "space-y-2 md:col-span-3" : "space-y-2"}>
               <Label>Jumlah {isStockIn ? 'Masuk' : 'Keluar'}</Label>
-              {isSizeProduct ? (
+              {sizeGrid ? sizeGrid : isSizeProduct ? (
                 /* SIZE product: single Pasang input */
                 <div>
                   <Label htmlFor="pcsQty" className="text-xs font-medium text-gray-500">Pasang</Label>

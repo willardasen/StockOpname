@@ -3,7 +3,7 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use serde::Deserialize;
 use sqlx::{Connection, Row, SqliteConnection};
 
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 pub struct Input {
     pub id: Option<i64>,
     pub product_id: Option<i64>,
@@ -414,4 +414,106 @@ pub async fn write(
     };
     tx.commit().await.map_err(err)?;
     Ok(p)
+}
+
+#[derive(Deserialize)]
+pub struct SizeLine {
+    size: String,
+    qty: i64,
+}
+
+#[tauri::command]
+pub async fn size_batch(
+    db: tauri::State<'_, crate::database::Database>,
+    action: String,
+    input: Input,
+    lines: Vec<SizeLine>,
+) -> Result<()> {
+    let (_guard, user) = db.authenticated().await?;
+    let mut c = db.pool.acquire().await.map_err(err)?;
+    batch(&mut c, user, &action, &input, &lines).await
+}
+
+pub async fn batch(
+    c: &mut SqliteConnection,
+    user: i64,
+    action: &str,
+    input: &Input,
+    lines: &[SizeLine],
+) -> Result<()> {
+    if lines.is_empty() || !matches!(action, "create" | "IN" | "OUT") {
+        return Err("Pilih ukuran dan jumlah.".into());
+    }
+    let mut tx = c.begin_with("BEGIN IMMEDIATE").await.map_err(err)?;
+    let unit: String = sqlx::query_scalar("SELECT calculation_type FROM brands WHERE name=?")
+        .bind(&input.brand)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(err)?;
+    if unit != "SIZE" {
+        return Err("Merek harus menggunakan satuan Pasang.".into());
+    }
+    let parts = [
+        &input.brand,
+        &input.brand_type,
+        &input.type_number,
+        &input.color,
+    ];
+    let name = parts
+        .iter()
+        .filter_map(|s| s.as_deref())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if input.color.as_deref().unwrap_or("").trim().is_empty()
+        || [&input.brand_type, &input.type_number]
+            .iter()
+            .all(|s| s.as_deref().unwrap_or("").trim().is_empty())
+    {
+        return Err("Isi warna dan tipe atau nomor tipe produk.".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for line in lines {
+        let size = line.size.trim();
+        if size.is_empty() || !seen.insert(size) {
+            return Err("Ukuran kosong atau berulang.".into());
+        }
+        let qty = quantity(line.qty)?;
+        let variant = format!("{name} Size {size}");
+        let ids:Vec<i64>=sqlx::query_scalar("SELECT id FROM products WHERE is_active=1 AND brand=? AND coalesce(brand_type,'')=coalesce(?,'') AND coalesce(type_number,'')=coalesce(?,'') AND color=? AND size=?")
+            .bind(&input.brand).bind(&input.brand_type).bind(&input.type_number).bind(&input.color).bind(size).fetch_all(&mut *tx).await.map_err(err)?;
+        let mut data = input.clone();
+        data.name = Some(variant);
+        data.size = Some(size.to_owned());
+        data.qty = Some(qty);
+        if ids.len() > 1 {
+            return Err(format!(
+                "Ukuran {size} memiliki lebih dari satu produk aktif."
+            ));
+        }
+        if action == "create" {
+            if !ids.is_empty() {
+                return Err(format!("Ukuran {size} sudah terdaftar."));
+            }
+            data.stock = Some(qty);
+            product(&mut tx, user, &data, true).await?;
+        } else {
+            if qty == 0 {
+                return Err(format!("Ukuran {size}: jumlah harus positif."));
+            }
+            let id = match ids.first() {
+                Some(&id) => id,
+                None if action == "IN" => {
+                    data.stock = Some(0);
+                    data.transaction_date = data.created_at.clone();
+                    product(&mut tx, user, &data, true).await?
+                }
+                None => return Err(format!("Ukuran {size} belum memiliki stok.")),
+            };
+            movement(&mut tx, id, user, &data, false, action)
+                .await
+                .map_err(|e| format!("Ukuran {size}: {e}"))?;
+        }
+    }
+    tx.commit().await.map_err(err)
 }

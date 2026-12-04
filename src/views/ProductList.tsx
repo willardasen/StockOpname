@@ -1,3 +1,4 @@
+import { variants } from '@/repositories/ProductRepo';
 import { usePagedQuery } from '@/hooks/usePagedQuery';
 import { PageControls } from '@/components/common/PageControls';
 import { useState } from 'react';
@@ -44,11 +45,13 @@ export function ProductList() {
   // Filter state
   const [productFilter, setProductFilter] = useState<ProductFilter>({ brand: '', brandType: '', typeNumber: '', color: '' });
 
-  const page = usePagedQuery<Product>('products', { keyword, brand: productFilter.brand, brand_type: productFilter.brandType, type_number: productFilter.typeNumber, color: productFilter.color }, 50, revision);
+  const page = usePagedQuery<Product>('models', { keyword, brand: productFilter.brand, brand_type: productFilter.brandType, type_number: productFilter.typeNumber, color: productFilter.color }, 50, revision);
   const filteredProducts = page.rows;
 
+  const [expanded,setExpanded] = useState<number | null>(null);
+  const model = filteredProducts.find(p=>p.id===expanded && p.variants_json);
   const columns = [
-    { key: 'name' as const, header: 'Nama Produk', width: 250 },
+    { key: 'name' as const, header: 'Nama Produk', width: 250, render: (_:unknown,row:Product) => row.variants_json ? <button className="text-left underline" aria-expanded={expanded===row.id} onClick={()=>setExpanded(expanded===row.id ? null : row.id)}>{row.name}</button> : row.name },
     { key: 'brand' as const, header: 'Brand', width: 120 },
     { key: 'brand_type' as const, header: 'Tipe', width: 90 },
     { key: 'type_number' as const, header: 'No. Tipe', width: 90 },
@@ -86,7 +89,7 @@ export function ProductList() {
         );
       }
     },
-    { key: 'min_stock' as const, header: 'Min Stok', width: 80, align: 'right' as const },
+    { key: 'min_stock' as const, header: 'Min Stok', width: 80, align: 'right' as const, render: (_:unknown,row:Product)=>row.variants_json ? 'Per ukuran' : row.min_stock },
     // Action column
     {
       key: 'actions' as const,
@@ -94,7 +97,7 @@ export function ProductList() {
       width: 100,
       align: 'center' as const,
       render: (_value: unknown, row: Product) => (
-        <div className="flex items-center justify-center gap-1">
+        row.variants_json ? <Button variant="ghost" onClick={()=>setExpanded(expanded===row.id ? null : row.id)}>Ukuran</Button> : <div className="flex items-center justify-center gap-1">
           <Button
             variant="ghost"
             size="icon"
@@ -162,14 +165,21 @@ export function ProductList() {
       {/* Table */}
       <VirtualTable
         data={filteredProducts}
+        onRowClick={row => { if (row.variants_json) setExpanded(expanded===row.id ? null : row.id); }}
         columns={columns}
         highlightLowStock={true}
         emptyMessage="Tidak ada produk ditemukan"
       />
 
+      {model && <section className="space-y-2 rounded border p-3"><h2 className="font-medium">{model.name} - Rincian ukuran</h2>
+        <VirtualTable data={variants(model)} columns={[
+          {key:'size',header:'Ukuran',width:90},
+          ...columns.filter(col => ['stock','min_stock','actions'].includes(col.key)),
+        ]} highlightLowStock />
+      </section>}
       <PageControls {...page} />
       {/* Modal */}
-      <ProductFormModal
+      {showModal && <ProductFormModal
         isOpen={showModal}
         onClose={() => setShowModal(false)}
         isEditing={isEditing}
@@ -181,7 +191,7 @@ export function ProductList() {
           closeConfirm();
         })}
         isLoading={isLoading}
-      />
+      />}
 
       {/* Confirm Dialog */}
       <ConfirmDialog
