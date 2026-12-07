@@ -511,6 +511,88 @@ fn invalid_inventory_backup_preserves_live_data_and_session() {
     })
 }
 #[test]
+fn opening_notes_default_and_repair_blank_history() {
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fixture(dir.path()).await;
+        let mut c = db.pool.acquire().await.unwrap();
+        for (name, note, expected) in [
+            ("blank", "", "Stok Awal"),
+            ("space", " \t ", "Stok Awal"),
+            ("custom", "Stok gudang", "Stok gudang"),
+        ] {
+            let id = write(
+                &mut c,
+                1,
+                "create_product",
+                &Input {
+                    name: Some(name.into()),
+                    brand: Some("A".into()),
+                    stock: Some(10),
+                    note: Some(note.into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let stored: String =
+                sqlx::query_scalar("SELECT note FROM transactions WHERE product_id=?")
+                    .bind(id)
+                    .fetch_one(&mut *c)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, expected);
+        }
+        write(
+            &mut c,
+            1,
+            "update_product",
+            &Input {
+                id: Some(1),
+                note: Some(" ".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT note FROM transactions WHERE product_id=1")
+                .fetch_one(&mut *c)
+                .await
+                .unwrap(),
+            "Stok Awal"
+        );
+        move_stock(&db, 1, "IN", 2, "2099-01-01").await.unwrap();
+        crate::database::statements(
+            &mut c,
+            "UPDATE transactions SET note='' WHERE id=1; PRAGMA user_version=1;",
+        )
+        .await
+        .unwrap();
+        drop(c);
+        db.pool.close().await;
+        drop(db);
+
+        let reopened = Database::open(dir.path(), "stock.db").await.unwrap();
+        let history: Vec<(Option<String>, i64, i64)> =
+            sqlx::query_as("SELECT note,qty,current_stock_snapshot FROM transactions ORDER BY id")
+                .fetch_all(&reopened.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            history,
+            [
+                (Some("Stok Awal".into()), 10, 10),
+                (Some("Stok Awal".into()), 10, 10),
+                (Some("Stok gudang".into()), 10, 10),
+                (None, 2, 12),
+            ]
+        );
+        assert_eq!(state(&reopened, 1).await, (12, 2));
+    })
+}
+
+#[test]
 fn legacy_migration_preserves_ids_and_unknown_history() {
     tauri::async_runtime::block_on(async {
         let tmp = tempfile::tempdir().unwrap();

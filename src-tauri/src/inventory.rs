@@ -145,6 +145,14 @@ async fn set_stock(c: &mut SqliteConnection, p: i64, n: i64) -> Result<()> {
         .map_err(err)?;
     Ok(())
 }
+fn opening_note(note: &str) -> &str {
+    if note.trim().is_empty() {
+        "Stok Awal"
+    } else {
+        note
+    }
+}
+
 async fn movement(
     c: &mut SqliteConnection,
     p: i64,
@@ -203,8 +211,13 @@ async fn movement(
             _ => physical.ok_or(RECONCILE)?,
         })?
     };
+    let note = if opening {
+        Some(opening_note(input.note.as_deref().unwrap_or_default()))
+    } else {
+        input.note.as_deref()
+    };
     sqlx::query("INSERT INTO transactions(product_id,user_id,type,qty,current_stock_snapshot,note,created_at,physical_count,signed_delta,brand_at_entry,calculation_type,pcs_per_box,is_opening)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(p).bind(user).bind(kind).bind(qty).bind(new_stock).bind(input.note.as_deref().or(if opening{Some("Stok Awal")}else{None})).bind(stamp).bind(physical).bind(delta).bind(brand).bind(unit).bind(ratio).bind(opening).execute(&mut *c).await.map_err(err)?;
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(p).bind(user).bind(kind).bind(qty).bind(new_stock).bind(note).bind(stamp).bind(physical).bind(delta).bind(brand).bind(unit).bind(ratio).bind(opening).execute(&mut *c).await.map_err(err)?;
     if retro {
         replay(c, p, starting.ok_or(RECONCILE)?).await
     } else {
@@ -214,9 +227,9 @@ async fn movement(
 async fn correct(c: &mut SqliteConnection, input: &Input, action: &str) -> Result<i64> {
     let delete = action == "delete_transaction";
     let id = input.id.ok_or("ID transaksi diperlukan.")?;
-    let (p, kind, stamp, physical, old_qty): (i64, String, String, Option<i64>, i64) =
+    let (p, kind, stamp, physical, old_qty, opening): (i64, String, String, Option<i64>, i64, bool) =
         sqlx::query_as(
-            "SELECT product_id,type,created_at,physical_count,qty FROM transactions WHERE id=?",
+            "SELECT product_id,type,created_at,physical_count,qty,is_opening FROM transactions WHERE id=?",
         )
         .bind(id)
         .fetch_one(&mut *c)
@@ -242,6 +255,10 @@ async fn correct(c: &mut SqliteConnection, input: &Input, action: &str) -> Resul
         Some(value) => date(Some(value), Some(&stamp))?,
         None => stamp.clone(),
     };
+    let note = input
+        .note
+        .as_deref()
+        .map(|note| if opening { opening_note(note) } else { note });
     let metadata_only = !delete && input.qty.is_none_or(|qty| qty == old_qty);
     if metadata_only {
         let changes_order = new_stamp != stamp
@@ -262,7 +279,7 @@ async fn correct(c: &mut SqliteConnection, input: &Input, action: &str) -> Resul
             .map_err(err)?;
         if !changes_order {
             sqlx::query("UPDATE transactions SET note=COALESCE(?,note),created_at=? WHERE id=?")
-                .bind(&input.note)
+                .bind(note)
                 .bind(&new_stamp)
                 .bind(id)
                 .execute(c)
@@ -295,7 +312,7 @@ async fn correct(c: &mut SqliteConnection, input: &Input, action: &str) -> Resul
                 return Err("Jumlah harus positif.".into());
             }
         }
-        sqlx::query("UPDATE transactions SET qty=COALESCE(?,qty),note=COALESCE(?,note),created_at=? WHERE id=?").bind(input.qty).bind(&input.note).bind(new_stamp).bind(id).execute(&mut *c).await.map_err(err)?;
+        sqlx::query("UPDATE transactions SET qty=COALESCE(?,qty),note=COALESCE(?,note),created_at=? WHERE id=?").bind(input.qty).bind(note).bind(new_stamp).bind(id).execute(&mut *c).await.map_err(err)?;
     }
     replay(c, p, starting).await?;
     if let Some(before) = previous_stock {

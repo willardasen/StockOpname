@@ -109,7 +109,7 @@ pub async fn migrate(c: &mut SqliteConnection) -> Result<()> {
         .fetch_one(&mut *c)
         .await
         .map_err(err)?;
-    if version > 1 {
+    if version > 2 {
         return Err("Versi database lebih baru daripada aplikasi.".into());
     }
     if version == 0 {
@@ -200,8 +200,16 @@ pub async fn migrate(c: &mut SqliteConnection) -> Result<()> {
             "CREATE UNIQUE INDEX opname_brand_day ON global_opname(date,brand COLLATE NOCASE);
             CREATE INDEX tx_product_order ON transactions(product_id,created_at,id);
             CREATE INDEX tx_date ON transactions(created_at,id);
-            CREATE INDEX brands_lookup ON brands(lower(trim(name)));
-            PRAGMA user_version=1;",
+            CREATE INDEX brands_lookup ON brands(lower(trim(name)));",
+        )
+        .await?;
+    }
+    if version < 2 {
+        statements(
+            c,
+            "UPDATE transactions SET note='Stok Awal'
+            WHERE is_opening=1 AND type='IN' AND trim(coalesce(note,''),char(9,10,11,12,13,32))='';
+            PRAGMA user_version=2;",
         )
         .await?;
     }
