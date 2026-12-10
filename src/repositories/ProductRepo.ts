@@ -2,6 +2,10 @@ import { invoke } from '@tauri-apps/api/core';
 import type { Product, CreateProductInput, UpdateProductInput } from '@/types/database';
 import { readData, writeInventory, type Filter } from './db';
 
+import { trackStockWrite } from './stockWrites';
+
+export type ProductEntry = { input: Omit<CreateProductInput, 'transaction_date' | 'note'>; sizes?: SizeLine[] };
+
 export type SizeValues = Record<string, string>;
 export function sizeLines(values: SizeValues) {
   const lines = Object.entries(values).filter(([,v]) => v !== '').map(([size,v]) => {
@@ -19,6 +23,8 @@ export function variants(model: Product): Product[] {
   return rows.map(row => ({ ...model, ...row, variants_json: null })).sort((a,b) => (a.size ?? '').localeCompare(b.size ?? '', 'id', {numeric:true}));
 }
 export const ProductRepo = {
+  createBatch: trackStockWrite((entries: ProductEntry[], day: string, note: string) =>
+    invoke<void>('product_batch', { entries, day, note })),
   models: (keyword: string) => readData<Product>('models', { keyword, limit: 100 }),
   sizeBatch: (action: 'create' | 'IN' | 'OUT', input: Partial<CreateProductInput> & { created_at?: string }, lines: SizeLine[]) =>
     invoke<void>('size_batch', {action, input, lines}),

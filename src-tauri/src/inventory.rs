@@ -612,3 +612,53 @@ pub async fn save_stock_batch(
     }
     tx.commit().await.map_err(err)
 }
+
+#[derive(Deserialize)]
+pub struct ProductEntry {
+    input: Input,
+    sizes: Option<Vec<SizeLine>>,
+}
+
+#[tauri::command]
+pub async fn product_batch(
+    db: tauri::State<'_, crate::database::Database>,
+    entries: Vec<ProductEntry>,
+    day: String,
+    note: String,
+) -> Result<()> {
+    let (_guard, user) = db.authenticated().await?;
+    let mut c = db.pool.acquire().await.map_err(err)?;
+    create_products(&mut c, user, entries, &day, &note).await
+}
+
+pub async fn create_products(
+    c: &mut SqliteConnection,
+    user: i64,
+    entries: Vec<ProductEntry>,
+    day: &str,
+    note: &str,
+) -> Result<()> {
+    if entries.is_empty() {
+        return Err("Tambahkan minimal satu produk.".into());
+    }
+    let stamp = date(Some(day), None)?;
+    let mut tx = c.begin_with("BEGIN IMMEDIATE").await.map_err(err)?;
+    for (index, entry) in entries.into_iter().enumerate() {
+        let mut input = entry.input;
+        input.created_at = Some(stamp.clone());
+        input.transaction_date = Some(stamp.clone());
+        input.note = Some(note.trim().into());
+        let result = match entry.sizes {
+            Some(sizes) => size_movements(&mut tx, user, "create", &input, &sizes).await,
+            None => product(&mut tx, user, &input, true).await.map(|_| ()),
+        };
+        result.map_err(|error| {
+            format!(
+                "Produk {} ({}): {error}",
+                index + 1,
+                input.name.as_deref().unwrap_or("")
+            )
+        })?;
+    }
+    tx.commit().await.map_err(err)
+}

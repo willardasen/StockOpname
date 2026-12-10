@@ -17,6 +17,7 @@ export function ProductList() {
   const [keyword, setKeyword] = useState('');
   const {
     showModal,
+    savingBatch,
     setShowModal,
     isEditing,
     formData,
@@ -190,7 +191,7 @@ export function ProductList() {
           await handleDeleteProduct();
           closeConfirm();
         })}
-        isLoading={isLoading}
+        isLoading={isLoading || savingBatch}
       />}
 
       {/* Confirm Dialog */}

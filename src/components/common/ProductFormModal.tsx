@@ -1,6 +1,6 @@
 import { sizeLines, type SizeValues } from '@/repositories/ProductRepo';
 import { SizeGrid } from './SizeGrid';
-import type { SizeLine } from '@/repositories/ProductRepo';
+import type { ProductEntry } from '@/repositories/ProductRepo';
 import { formatQuantity as formatNumber, parseQuantity as parseNumber } from '@/lib/quantity';
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -17,7 +17,7 @@ interface ProductFormModalProps {
   isEditing: boolean;
   formData: CreateProductInput;
   setFormData: (data: CreateProductInput) => void;
-  onSubmit: (e: React.FormEvent, lines?: SizeLine[]) => void;
+  onSubmit: (entries: ProductEntry[]) => Promise<void>;
   onDelete: () => void;
   isLoading: boolean;
 }
@@ -53,6 +53,7 @@ export function ProductFormModal({
   const selectedBrandId = selectedBrandObj?.id;
   const pcsPerBox = selectedBrandObj?.pcs_per_box || 1;
   const [sizes,setSizes] = useState<SizeValues>({});
+  const [queued, setQueued] = useState<ProductEntry[]>([]);
   const isShoeSize = selectedBrandObj?.calculation_type === 'SIZE';
 
   const filteredBrandTypes = useMemo(() => {
@@ -67,27 +68,13 @@ export function ProductFormModal({
   }, [typeNumbers, selectedBrandId]);
 
 
-  // Auto-generate name when Brand, Type, Number, or Color changes
-  useEffect(() => {
-    // Construct name parts
-    const brand = brands.find(b => b.name.toLowerCase().trim() === (formData.brand || '').toLowerCase().trim())?.name || formData.brand || '';
-    const type = brandTypes.find(t => t.name === formData.brand_type)?.name || formData.brand_type || '';
-    const number = typeNumbers.find(n => n.name === formData.type_number)?.name || formData.type_number || '';
-    const color = colors.find(c => c.name === formData.color)?.name || formData.color || '';
-    const size = formData.size || '';
-
-    // If at least one part is present, form the name
-    if (brand || type || number || color || size) {
-      const nameParts = [brand, type, number, color];
-      if (size) nameParts.push(`Size ${size}`);
-      const newName = nameParts.filter(Boolean).join(' ');
-      
-      // Update if different to avoid infinite loops
-      if (newName !== formData.name) {
-        setFormData({ ...formData, name: newName });
-      }
-    }
-  }, [formData.brand, formData.brand_type, formData.type_number, formData.color, formData.size, formData.name, brands, brandTypes, typeNumbers, colors, setFormData, formData]);
+  const productName = [
+    selectedBrandObj?.name || formData.brand,
+    formData.brand_type,
+    formData.type_number,
+    formData.color,
+    formData.size && `Size ${formData.size}`,
+  ].filter(Boolean).join(' ') || formData.name;
 
   const handleBrandChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
       setSizes({});
@@ -101,20 +88,48 @@ export function ProductFormModal({
           size: '' // Reset
       });
   };
-  const handleSubmit = (e: React.FormEvent) => {
-      e.preventDefault();
+  const currentEntry = (): ProductEntry => {
+    const { brand, brand_type, type_number, color, size, stock, min_stock } = formData;
+    if (!brand || !color) throw new Error('Pilih brand dan warna produk.');
+    if (![stock, min_stock].every(n => Number.isSafeInteger(n) && Number(n) >= 0)) {
+      throw new Error('Masukkan jumlah bulat yang valid.');
+    }
+    if (isShoeSize && !isEditing && !brand_type && !type_number) {
+      throw new Error('Pilih tipe atau nomor tipe untuk produk per ukuran.');
+    }
+    return {
+      input: { name: productName, brand, brand_type, type_number, color, size, stock, min_stock },
+      sizes: isShoeSize && !isEditing ? sizeLines(sizes) : undefined,
+    };
+  };
 
-      // Manual Validation
-      if (!formData.brand) { alert("Silakan pilih Brand!"); return; }
-      if (!formData.color) { alert("Silakan pilih Warna!"); return; }
+  const addToList = () => {
+    try {
+      const entry = currentEntry();
+      setQueued(items => [...items, entry]);
+      setSizes({});
+      setFormData({
+        name: '', brand: '', brand_type: '', type_number: '', color: '', size: '',
+        stock: 0, min_stock: 5, transaction_date: formData.transaction_date, note: formData.note,
+      });
+    } catch (error) {
+      alert(String(error));
+    }
+  };
 
-      // Validate numeric fields (allow 0 but check for null/undefined)
-      if (formData.stock === undefined || formData.stock === null) { alert("Stok harus diisi!"); return; }
-
-      if (![formData.stock, formData.min_stock].every(n => Number.isSafeInteger(n) && Number(n) >= 0)) {
-        alert('Masukkan jumlah bulat yang valid.'); return;
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      if (isEditing) {
+        await onSubmit([currentEntry()]);
+        return;
       }
-      try { onSubmit(e, isShoeSize && !isEditing ? sizeLines(sizes) : undefined); } catch (error) { alert(String(error)); }
+      const hasDraft = formData.brand || formData.color || formData.stock !== 0 || formData.min_stock !== 5;
+      const entries = !queued.length || hasDraft ? [...queued, currentEntry()] : queued;
+      await onSubmit(entries);
+    } catch (error) {
+      alert(String(error));
+    }
   };
 
   if (!isOpen) return null;
@@ -126,19 +141,44 @@ export function ProductFormModal({
       <Card className="w-full max-w-lg mx-4 max-h-[90vh] overflow-auto">
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>{isEditing ? 'Edit Produk' : 'Tambah Produk Baru'}</CardTitle>
-          <Button variant="ghost" size="icon" onClick={onClose}>
+          <Button variant="ghost" size="icon" disabled={isLoading} onClick={onClose}>
             <X className="h-4 w-4 cursor-pointer hover:bg-red-500 hover:text-white rounded-full" />
           </Button>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit}>
+            <fieldset disabled={isLoading} className="space-y-4">
+            <div className="grid grid-cols-2 gap-4 border-b pb-4">
+              <div className="col-span-2 sm:col-span-1">
+                <Label htmlFor="transaction_date">Tanggal Stok Masuk</Label>
+                <Input
+                  id="transaction_date"
+                  type="date"
+                  required
+                  value={formData.transaction_date || ''}
+                  onChange={(e) => setFormData({ ...formData, transaction_date: e.target.value })}
+                  className="relative [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:right-3 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                />
+              </div>
+
+              <div className="col-span-2">
+                <Label htmlFor="note">Catatan (Opsional)</Label>
+                <Input
+                  id="note"
+                    type="text"
+                    value={formData.note || ''}
+                    onChange={(e) => setFormData({ ...formData, note: e.target.value })}
+                  placeholder="Stok Awal"
+                />
+              </div>
+
+            </div>
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2">
                 <Label htmlFor="name">Nama Produk (Auto-Generated)</Label>
                 <Input
                   id="name"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  value={productName}
                   required
                   readOnly 
                   className="bg-gray-100 text-gray-700 font-medium"
@@ -231,28 +271,6 @@ export function ProductFormModal({
                   />
                 </div>
               )}
-
-              <div className="col-span-2 sm:col-span-1">
-                <Label htmlFor="transaction_date">Tanggal Stok Masuk</Label>
-                <Input
-                  id="transaction_date"
-                  type="date"
-                  value={formData.transaction_date || ''}
-                  onChange={(e) => setFormData({ ...formData, transaction_date: e.target.value })}
-                  className="relative [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:right-3 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
-                />
-              </div>
-
-              <div className="col-span-2">
-                <Label htmlFor="note">Catatan (Opsional)</Label>
-                <Input
-                  id="note"
-                    type="text"
-                    value={formData.note || ''}
-                    onChange={(e) => setFormData({ ...formData, note: e.target.value })}
-                  placeholder="Stok Awal"
-                />
-              </div>
 
               <div className="col-span-2 sm:col-span-1">
                 <Label htmlFor="min_stock">Min Stok</Label>
@@ -355,6 +373,25 @@ export function ProductFormModal({
               </div>
             </div>
 
+            {!isEditing && (
+              <Button type="button" variant="outline" onClick={addToList}>Tambah ke Daftar</Button>
+            )}
+            {queued.length > 0 && (
+              <table className="w-full text-sm">
+                <caption className="mb-2 text-left font-semibold">Daftar produk ({queued.length})</caption>
+                <thead><tr className="border-b text-left"><th>Produk</th><th>Stok awal</th><th /></tr></thead>
+                <tbody>{queued.map(({ input, sizes: lines }, index) => (
+                  <tr key={index} className="border-b">
+                    <td>{input.name}</td>
+                    <td>{lines
+                      ? lines.map(line => `Uk. ${line.size}: ${line.qty} pasang`).join(', ')
+                      : `${formatNumber(input.stock)} pcs`}</td>
+                    <td><Button type="button" variant="ghost" aria-label={`Hapus ${input.name} dari daftar`}
+                      onClick={() => setQueued(items => items.filter((_, i) => i !== index))}>Hapus</Button></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            )}
             <div className="flex justify-end gap-2 pt-4">
               {isEditing && (
                 <Button type="button" variant="destructive" onClick={onDelete}>
@@ -374,11 +411,12 @@ export function ProductFormModal({
                 ) : (
                   <>
                     <Plus className="mr-2 h-4 w-4" />
-                    Simpan
+                    {queued.length ? 'Simpan Semua' : 'Simpan'}
                   </>
                 )}
               </Button>
             </div>
+            </fieldset>
           </form>
         </CardContent>
       </Card>

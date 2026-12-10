@@ -796,3 +796,53 @@ fn mixed_stock_batch_is_atomic_and_persists_shared_details() {
         );
     });
 }
+
+#[test]
+fn product_batch_creates_openings_together_and_rolls_back_on_duplicate() {
+    use crate::inventory::{create_products, ProductEntry};
+    use serde_json::json;
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fixture(dir.path()).await;
+        let mut c = db.pool.acquire().await.unwrap();
+        sqlx::query("UPDATE brands SET calculation_type='SIZE' WHERE name='B'")
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        let box_row = json!({"input":{"name":"A Merah","brand":"A","color":"Merah","stock":12,"min_stock":3}});
+        let size_row = json!({"input":{"name":"B X Hitam","brand":"B","brand_type":"X","color":"Hitam"},
+                              "sizes":[{"size":"40","qty":4},{"size":"41","qty":0}]});
+        let bad: Vec<ProductEntry> =
+            serde_json::from_value(json!([box_row, size_row, box_row])).unwrap();
+        assert!(create_products(&mut c, 1, bad, "2026-11-16", "uji")
+            .await
+            .is_err());
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM products), (SELECT count(*) FROM transactions)",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
+        let good = serde_json::from_value(json!([box_row, size_row])).unwrap();
+        create_products(&mut c, 1, good, "2026-11-16", "uji")
+            .await
+            .unwrap();
+        drop(c);
+        db.pool.close().await;
+        drop(db);
+        let reopened = Database::open(dir.path(), "stock.db").await.unwrap();
+        let rows: Vec<(String,i64,Option<i64>)> = sqlx::query_as(
+            "SELECT p.name,p.stock,t.qty FROM products p LEFT JOIN transactions t ON t.product_id=p.id
+             AND t.type='IN' AND t.is_opening=1 AND date(t.created_at)='2026-11-16' AND t.note='uji' ORDER BY p.id"
+        ).fetch_all(&reopened.pool).await.unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("A Merah".into(), 12, Some(12)),
+                ("B X Hitam Size 40".into(), 4, Some(4)),
+                ("B X Hitam Size 41".into(), 0, None)
+            ]
+        );
+    });
+}

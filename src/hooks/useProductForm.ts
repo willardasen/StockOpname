@@ -1,4 +1,4 @@
-import { ProductRepo, type SizeLine } from '@/repositories/ProductRepo';
+import { ProductRepo, type ProductEntry } from '@/repositories/ProductRepo';
 import { useRef, useState } from 'react';
 import { useProductStore } from '@/stores';
 import type { Product, CreateProductInput } from '@/types/database';
@@ -6,7 +6,6 @@ import { format } from 'date-fns';
 
 export function useProductForm() {
     const {
-        createProduct,
         updateProduct,
         deleteProduct,
         setSelectedProduct,
@@ -69,28 +68,30 @@ export function useProductForm() {
     };
 
     const batchPending = useRef(false);
-    const handleSubmit = async (e: React.FormEvent, lines?: SizeLine[]) => {
-        e.preventDefault();
-
-        if (lines && !isEditing) {
+    const [savingBatch, setSavingBatch] = useState(false);
+    const handleSubmit = async (entries: ProductEntry[]) => {
+        if (!isEditing) {
             if (batchPending.current) return;
             batchPending.current = true;
+            setSavingBatch(true);
             try {
-                await ProductRepo.sizeBatch('create', formData, lines);
-                useProductStore.setState(s => ({revision:s.revision+1}));
+                await ProductRepo.createBatch(entries, formData.transaction_date || '', formData.note || '');
+                useProductStore.setState(s => ({ revision: s.revision + 1 }));
                 setShowModal(false);
-            } catch(error) { alert(String(error)); }
-            finally {batchPending.current=false;}
+            } catch (error) {
+                alert(String(error));
+            } finally {
+                batchPending.current = false;
+                setSavingBatch(false);
+            }
             return;
         }
         if (isEditing && selectedProduct) {
             // When editing, exclude only stock (stock should only change via transactions)
-            const editData = { ...formData };
+            const editData = { ...formData, name: entries[0].input.name };
             delete editData.stock;
             if (editData.transaction_date === selectedProduct.created_at?.split(' ')[0]) delete editData.transaction_date;
             if (!await updateProduct({ id: selectedProduct.id, ...editData })) return;
-        } else {
-            if (!await createProduct(formData)) return;
         }
 
         setShowModal(false);
@@ -114,6 +115,7 @@ export function useProductForm() {
 
     return {
         showModal,
+        savingBatch,
         setShowModal,
         isEditing,
         formData,
