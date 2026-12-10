@@ -1,8 +1,8 @@
-import { sizeLines, type SizeValues } from '@/repositories/ProductRepo';
+import { ProductRepo, sizeLines, type SizeValues } from '@/repositories/ProductRepo';
 import { SizeGrid } from './SizeGrid';
 import type { ProductEntry } from '@/repositories/ProductRepo';
 import { formatQuantity as formatNumber, parseQuantity as parseNumber } from '@/lib/quantity';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -20,6 +20,10 @@ interface ProductFormModalProps {
   onSubmit: (entries: ProductEntry[]) => Promise<void>;
   onDelete: () => void;
   isLoading: boolean;
+}
+
+function variantNames(entry: ProductEntry) {
+  return entry.sizes?.map(line => `${entry.input.name} Size ${line.size.trim()}`) ?? [entry.input.name];
 }
 
 export function ProductFormModal({
@@ -54,6 +58,8 @@ export function ProductFormModal({
   const pcsPerBox = selectedBrandObj?.pcs_per_box || 1;
   const [sizes,setSizes] = useState<SizeValues>({});
   const [queued, setQueued] = useState<ProductEntry[]>([]);
+  const checkingRef = useRef(false);
+  const [checking, setChecking] = useState(false);
   const isShoeSize = selectedBrandObj?.calculation_type === 'SIZE';
 
   const filteredBrandTypes = useMemo(() => {
@@ -103,9 +109,16 @@ export function ProductFormModal({
     };
   };
 
-  const addToList = () => {
+  const addToList = async () => {
+    if (checkingRef.current) return;
+    checkingRef.current = true;
+    setChecking(true);
     try {
       const entry = currentEntry();
+      const queuedNames = new Set(queued.flatMap(variantNames).map(name => name.trim().toLowerCase()));
+      const duplicate = variantNames(entry).find(name => queuedNames.has(name.trim().toLowerCase()));
+      if (duplicate) throw new Error(`${duplicate} sudah ada di daftar sementara.`);
+      await ProductRepo.checkEntry(entry);
       setQueued(items => [...items, entry]);
       setSizes({});
       setFormData({
@@ -114,11 +127,15 @@ export function ProductFormModal({
       });
     } catch (error) {
       alert(String(error));
+    } finally {
+      checkingRef.current = false;
+      setChecking(false);
     }
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (checkingRef.current) return;
     try {
       if (isEditing) {
         await onSubmit([currentEntry()]);
@@ -141,13 +158,13 @@ export function ProductFormModal({
       <Card className="w-full max-w-lg mx-4 max-h-[90vh] overflow-auto">
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>{isEditing ? 'Edit Produk' : 'Tambah Produk Baru'}</CardTitle>
-          <Button variant="ghost" size="icon" disabled={isLoading} onClick={onClose}>
+          <Button variant="ghost" size="icon" disabled={isLoading || checking} onClick={onClose}>
             <X className="h-4 w-4 cursor-pointer hover:bg-red-500 hover:text-white rounded-full" />
           </Button>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit}>
-            <fieldset disabled={isLoading} className="space-y-4">
+            <fieldset disabled={isLoading || checking} className="space-y-4">
             <div className="grid grid-cols-2 gap-4 border-b pb-4">
               <div className="col-span-2 sm:col-span-1">
                 <Label htmlFor="transaction_date">Tanggal Stok Masuk</Label>
@@ -402,7 +419,7 @@ export function ProductFormModal({
               <Button type="button" variant="outline" onClick={onClose}>
                 Batal
               </Button>
-              <Button type="submit" disabled={isLoading} variant="outline">
+              <Button type="submit" disabled={isLoading || checking} variant="outline">
                 {isEditing ? (
                   <>
                     <Edit className="mr-2 h-4 w-4" />

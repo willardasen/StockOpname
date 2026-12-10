@@ -33,6 +33,7 @@ pub fn run() {
             inventory::size_batch,
             inventory::stock_batch,
             inventory::product_batch,
+            inventory::check_product_entry,
             queries::master_write,
             queries::save_count_today,
             queries::delete_count,

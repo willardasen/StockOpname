@@ -620,6 +620,47 @@ pub struct ProductEntry {
 }
 
 #[tauri::command]
+pub async fn check_product_entry(
+    db: tauri::State<'_, crate::database::Database>,
+    entry: ProductEntry,
+) -> Result<()> {
+    let (_guard, _) = db.authenticated().await?;
+    let input = &entry.input;
+    let name = input.name.as_deref().ok_or("Nama produk diperlukan.")?;
+    let sizes: Vec<_> = entry
+        .sizes
+        .iter()
+        .flatten()
+        .map(|line| line.size.trim())
+        .collect();
+    let duplicate: Option<String> = sqlx::query_scalar(
+        "WITH candidates AS (
+            SELECT ?1 AS name, NULL AS size WHERE ?2=0
+            UNION ALL SELECT ?1 || ' Size ' || value, value FROM json_each(?3)
+        )
+        SELECT c.name FROM candidates c JOIN products p ON p.is_active=1 AND
+          (lower(trim(p.name))=lower(trim(c.name)) OR
+           (c.size IS NOT NULL AND p.brand=?4 AND coalesce(p.brand_type,'')=coalesce(?5,'')
+            AND coalesce(p.type_number,'')=coalesce(?6,'') AND p.color=?7 AND p.size=c.size))
+        LIMIT 1",
+    )
+    .bind(name)
+    .bind(entry.sizes.is_some())
+    .bind(serde_json::to_string(&sizes).map_err(err)?)
+    .bind(&input.brand)
+    .bind(&input.brand_type)
+    .bind(&input.type_number)
+    .bind(&input.color)
+    .fetch_optional(&db.pool)
+    .await
+    .map_err(err)?;
+    if let Some(name) = duplicate {
+        return Err(format!("{name} sudah terdaftar di Daftar Produk."));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn product_batch(
     db: tauri::State<'_, crate::database::Database>,
     entries: Vec<ProductEntry>,

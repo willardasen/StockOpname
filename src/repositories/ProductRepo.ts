@@ -23,6 +23,7 @@ export function variants(model: Product): Product[] {
   return rows.map(row => ({ ...model, ...row, variants_json: null })).sort((a,b) => (a.size ?? '').localeCompare(b.size ?? '', 'id', {numeric:true}));
 }
 export const ProductRepo = {
+  checkEntry: (entry: ProductEntry) => invoke<void>('check_product_entry', { entry }),
   createBatch: trackStockWrite((entries: ProductEntry[], day: string, note: string) =>
     invoke<void>('product_batch', { entries, day, note })),
   models: (keyword: string) => readData<Product>('models', { keyword, limit: 100 }),
