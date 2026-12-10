@@ -458,13 +458,24 @@ pub async fn batch(
     input: &Input,
     lines: &[SizeLine],
 ) -> Result<()> {
+    let mut tx = c.begin_with("BEGIN IMMEDIATE").await.map_err(err)?;
+    size_movements(&mut tx, user, action, input, lines).await?;
+    tx.commit().await.map_err(err)
+}
+
+async fn size_movements(
+    c: &mut SqliteConnection,
+    user: i64,
+    action: &str,
+    input: &Input,
+    lines: &[SizeLine],
+) -> Result<()> {
     if lines.is_empty() || !matches!(action, "create" | "IN" | "OUT") {
         return Err("Pilih ukuran dan jumlah.".into());
     }
-    let mut tx = c.begin_with("BEGIN IMMEDIATE").await.map_err(err)?;
     let unit: String = sqlx::query_scalar("SELECT calculation_type FROM brands WHERE name=?")
         .bind(&input.brand)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *c)
         .await
         .map_err(err)?;
     if unit != "SIZE" {
@@ -498,7 +509,7 @@ pub async fn batch(
         let qty = quantity(line.qty)?;
         let variant = format!("{name} Size {size}");
         let ids:Vec<i64>=sqlx::query_scalar("SELECT id FROM products WHERE is_active=1 AND brand=? AND coalesce(brand_type,'')=coalesce(?,'') AND coalesce(type_number,'')=coalesce(?,'') AND color=? AND size=?")
-            .bind(&input.brand).bind(&input.brand_type).bind(&input.type_number).bind(&input.color).bind(size).fetch_all(&mut *tx).await.map_err(err)?;
+            .bind(&input.brand).bind(&input.brand_type).bind(&input.type_number).bind(&input.color).bind(size).fetch_all(&mut *c).await.map_err(err)?;
         let mut data = input.clone();
         data.name = Some(variant);
         data.size = Some(size.to_owned());
@@ -513,7 +524,7 @@ pub async fn batch(
                 return Err(format!("Ukuran {size} sudah terdaftar."));
             }
             data.stock = Some(qty);
-            product(&mut tx, user, &data, true).await?;
+            product(c, user, &data, true).await?;
         } else {
             if qty == 0 {
                 return Err(format!("Ukuran {size}: jumlah harus positif."));
@@ -523,14 +534,81 @@ pub async fn batch(
                 None if action == "IN" => {
                     data.stock = Some(0);
                     data.transaction_date = data.created_at.clone();
-                    product(&mut tx, user, &data, true).await?
+                    product(c, user, &data, true).await?
                 }
                 None => return Err(format!("Ukuran {size} belum memiliki stok.")),
             };
-            movement(&mut tx, id, user, &data, false, action)
+            movement(c, id, user, &data, false, action)
                 .await
                 .map_err(|e| format!("Ukuran {size}: {e}"))?;
         }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum StockAmount {
+    Units { qty: i64 },
+    Sizes { sizes: Vec<SizeLine> },
+}
+
+#[derive(Deserialize)]
+pub struct StockLine {
+    product_id: i64,
+    #[serde(flatten)]
+    amount: StockAmount,
+}
+
+#[tauri::command]
+pub async fn stock_batch(
+    db: tauri::State<'_, crate::database::Database>,
+    kind: String,
+    day: String,
+    note: String,
+    lines: Vec<StockLine>,
+) -> Result<()> {
+    let (_guard, user) = db.authenticated().await?;
+    let mut c = db.pool.acquire().await.map_err(err)?;
+    save_stock_batch(&mut c, user, &kind, &day, &note, &lines).await
+}
+
+pub async fn save_stock_batch(
+    c: &mut SqliteConnection,
+    user: i64,
+    kind: &str,
+    day: &str,
+    note: &str,
+    lines: &[StockLine],
+) -> Result<()> {
+    if !matches!(kind, "IN" | "OUT") || lines.is_empty() || note.trim().is_empty() {
+        return Err("Isi jenis transaksi, produk dan catatan.".into());
+    }
+    let stamp = date(Some(day), None)?;
+    let mut tx = c.begin_with("BEGIN IMMEDIATE").await.map_err(err)?;
+    for line in lines {
+        let row = sqlx::query("SELECT name,brand,brand_type,type_number,color FROM products WHERE id=? AND is_active=1")
+            .bind(line.product_id).fetch_optional(&mut *tx).await.map_err(err)?
+            .ok_or("Produk sudah tidak aktif.")?;
+        let mut input = Input {
+            created_at: Some(stamp.clone()),
+            note: Some(note.trim().to_owned()),
+            ..Default::default()
+        };
+        let result = match &line.amount {
+            StockAmount::Units { qty } => {
+                input.qty = Some(*qty);
+                movement(&mut tx, line.product_id, user, &input, false, kind).await
+            }
+            StockAmount::Sizes { sizes } => {
+                input.brand = row.get("brand");
+                input.brand_type = row.get("brand_type");
+                input.type_number = row.get("type_number");
+                input.color = row.get("color");
+                size_movements(&mut tx, user, kind, &input, sizes).await
+            }
+        };
+        result.map_err(|e| format!("{}: {e}", row.get::<String, _>("name")))?;
     }
     tx.commit().await.map_err(err)
 }

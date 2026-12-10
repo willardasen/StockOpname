@@ -742,3 +742,57 @@ fn size_models_preserve_variants_and_batch_atomicity() {
         );
     });
 }
+
+#[test]
+fn mixed_stock_batch_is_atomic_and_persists_shared_details() {
+    use crate::inventory::{save_stock_batch, StockLine};
+    use serde_json::json;
+    tauri::async_runtime::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let db = fixture(dir.path()).await;
+        let box_id = product(&db, "Box", "A", 10).await;
+        let shoe_id = product(&db, "B Model Black Size 40", "B", 10).await;
+        let mut c = db.pool.acquire().await.unwrap();
+        sqlx::query("UPDATE brands SET calculation_type='SIZE' WHERE name='B'")
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE products SET brand_type='Model',color='Black',size='40' WHERE id=?")
+            .bind(shoe_id)
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        let items: Vec<StockLine> = serde_json::from_value(json!([
+            {"product_id":box_id, "qty":3},
+            {"product_id":shoe_id, "sizes":[{"size":"40","qty":2},{"size":"41","qty":1}]}
+        ]))
+        .unwrap();
+        save_stock_batch(&mut c, 1, "IN", "2026-02-01", "penerimaan", &items)
+            .await
+            .unwrap();
+        save_stock_batch(&mut c, 1, "OUT", "2026-02-02", "pengiriman", &items)
+            .await
+            .unwrap();
+        assert!(
+            save_stock_batch(&mut c, 1, "OUT", "2026-02-03", "gagal", &items)
+                .await
+                .is_err()
+        );
+        drop(c);
+        db.pool.close().await;
+        drop(db);
+        let db = Database::open(dir.path(), "stock.db").await.unwrap();
+        assert_eq!(state(&db, box_id).await, (10, 3));
+        assert_eq!(state(&db, shoe_id).await, (10, 3));
+        let counts: Vec<(String,String,i64)> = sqlx::query_as(
+            "SELECT date(created_at),note,count(*) FROM transactions WHERE is_opening=0 GROUP BY created_at,note ORDER BY created_at"
+        ).fetch_all(&db.pool).await.unwrap();
+        assert_eq!(
+            counts,
+            vec![
+                ("2026-02-01".into(), "penerimaan".into(), 3),
+                ("2026-02-02".into(), "pengiriman".into(), 3)
+            ]
+        );
+    });
+}

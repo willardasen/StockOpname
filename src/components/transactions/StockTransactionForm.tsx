@@ -30,6 +30,10 @@ interface TransactionFormProps {
   onReset: () => void;
   isSaving: boolean;
   isEditing?: boolean;
+  queued: { name: string; amount: string }[];
+  onAddLine: () => void;
+  onClearSelection: () => void;
+  onRemoveLine: (index: number) => void;
 }
 
 export const StockTransactionForm = memo(({
@@ -55,6 +59,7 @@ export const StockTransactionForm = memo(({
   onReset,
   isSaving,
   isEditing = false,
+  queued, onAddLine, onClearSelection, onRemoveLine,
 }: TransactionFormProps) => {
   const isStockIn = type === 'IN';
   const themeColor = isStockIn ? 'text-green-600' : 'text-orange-600';
@@ -71,6 +76,7 @@ export const StockTransactionForm = memo(({
         </CardTitle>
       </CardHeader>
       <CardContent>
+        <fieldset disabled={isSaving}>
         {/* Date and Product Search Row */}
         <div className="flex flex-wrap gap-4 items-end">
           {/* Date */}
@@ -241,7 +247,30 @@ export const StockTransactionForm = memo(({
                 </>
               )}
             </div>
-            <div className="space-y-2 md:col-span-2">
+          </div>
+        )}
+
+        {selectedProduct && !isEditing && (
+          <div className="mt-3 flex gap-2">
+            <Button variant="outline" onClick={onAddLine}>Tambah ke Daftar</Button>
+            {queued.length > 0 && <Button variant="ghost" onClick={onClearSelection}>Batalkan pilihan</Button>}
+          </div>
+        )}
+
+        {queued.length > 0 && (
+          <table className="mt-5 w-full text-sm">
+            <caption className="mb-2 text-left font-semibold">Daftar produk ({queued.length})</caption>
+            <thead><tr className="border-b text-left"><th>Produk</th><th>Jumlah</th><th /></tr></thead>
+            <tbody>{queued.map((item, index) => (
+              <tr key={index} className="border-b">
+                <td>{item.name}</td><td>{item.amount}</td>
+                <td className="text-right"><Button variant="ghost" onClick={() => onRemoveLine(index)} aria-label={`Hapus ${item.name} dari daftar`}>Hapus</Button></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        )}
+
+        <div className="mt-4 space-y-2">
               <Label htmlFor="note">Catatan / Penanggung Jawab</Label>
               <Input
                 id="note"
@@ -249,21 +278,20 @@ export const StockTransactionForm = memo(({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
-            </div>
-          </div>
-        )}
+        </div>
 
         {/* Action Buttons */}
         <div className="mt-6 flex gap-4">
-          <Button onClick={onSubmit} disabled={isSaving || !selectedProduct} className={buttonColor}>
+          <Button onClick={onSubmit} disabled={isSaving || (!selectedProduct && queued.length === 0)} className={buttonColor}>
             <Save className="h-4 w-4 mr-2" />
-            {isEditing ? 'Update Transaksi' : 'Simpan'}
+            {isEditing ? 'Update Transaksi' : queued.length ? 'Simpan Semua' : 'Simpan'}
           </Button>
           <Button variant="outline" onClick={onReset}>
             <RotateCcw className="h-4 w-4 mr-2" />
             Batal
           </Button>
         </div>
+        </fieldset>
       </CardContent>
     </Card>
   );
